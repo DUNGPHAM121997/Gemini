@@ -1,5 +1,3 @@
-# python.py
-
 import streamlit as st
 import pandas as pd
 from google import genai
@@ -53,12 +51,12 @@ def process_financial_data(df):
     
     return df
 
-# --- Hàm gọi API Gemini ---
+# --- Hàm gọi API Gemini cho phân tích ban đầu ---
 def get_ai_analysis(data_for_ai, api_key):
     """Gửi dữ liệu phân tích đến Gemini API và nhận nhận xét."""
     try:
         client = genai.Client(api_key=api_key)
-        model_name = 'gemini-2.5-flash' 
+        model_name = 'gemini-1.5-flash-latest' 
 
         prompt = f"""
         Bạn là một chuyên gia phân tích tài chính chuyên nghiệp. Dựa trên các chỉ số tài chính sau, hãy đưa ra một nhận xét khách quan, ngắn gọn (khoảng 3-4 đoạn) về tình hình tài chính của doanh nghiệp. Đánh giá tập trung vào tốc độ tăng trưởng, thay đổi cơ cấu tài sản và khả năng thanh toán hiện hành.
@@ -77,6 +75,25 @@ def get_ai_analysis(data_for_ai, api_key):
         return f"Lỗi gọi Gemini API: Vui lòng kiểm tra Khóa API hoặc giới hạn sử dụng. Chi tiết lỗi: {e}"
     except KeyError:
         return "Lỗi: Không tìm thấy Khóa API 'GEMINI_API_KEY'. Vui lòng kiểm tra cấu hình Secrets trên Streamlit Cloud."
+    except Exception as e:
+        return f"Đã xảy ra lỗi không xác định: {e}"
+
+# --- (MỚI) Hàm gọi API Gemini cho Chat ---
+def get_gemini_chat_response(chat_history, api_key):
+    """Gửi lịch sử trò chuyện đến Gemini API và nhận phản hồi."""
+    try:
+        client = genai.Client(api_key=api_key)
+        model_name = 'gemini-1.5-flash-latest'
+
+        # Gemini API hỗ trợ nhận toàn bộ lịch sử để có ngữ cảnh cho cuộc trò chuyện
+        response = client.models.generate_content(
+            model=model_name,
+            contents=chat_history  # chat_history là một list các dict
+        )
+        return response.text
+
+    except APIError as e:
+        return f"Lỗi gọi Gemini API: Vui lòng kiểm tra Khóa API hoặc giới hạn sử dụng. Chi tiết lỗi: {e}"
     except Exception as e:
         return f"Đã xảy ra lỗi không xác định: {e}"
 
@@ -119,14 +136,13 @@ if uploaded_file is not None:
                 tsnh_n = df_processed[df_processed['Chỉ tiêu'].str.contains('TÀI SẢN NGẮN HẠN', case=False, na=False)]['Năm sau'].iloc[0]
                 tsnh_n_1 = df_processed[df_processed['Chỉ tiêu'].str.contains('TÀI SẢN NGẮN HẠN', case=False, na=False)]['Năm trước'].iloc[0]
 
-                # Lấy Nợ ngắn hạn (Dùng giá trị giả định hoặc lọc từ file nếu có)
-                # **LƯU Ý: Thay thế logic sau nếu bạn có Nợ Ngắn Hạn trong file**
+                # Lấy Nợ ngắn hạn
                 no_ngan_han_N = df_processed[df_processed['Chỉ tiêu'].str.contains('NỢ NGẮN HẠN', case=False, na=False)]['Năm sau'].iloc[0]  
                 no_ngan_han_N_1 = df_processed[df_processed['Chỉ tiêu'].str.contains('NỢ NGẮN HẠN', case=False, na=False)]['Năm trước'].iloc[0]
 
                 # Tính toán
-                thanh_toan_hien_hanh_N = tsnh_n / no_ngan_han_N
-                thanh_toan_hien_hanh_N_1 = tsnh_n_1 / no_ngan_han_N_1
+                thanh_toan_hien_hanh_N = tsnh_n / no_ngan_han_N if no_ngan_han_N != 0 else 0
+                thanh_toan_hien_hanh_N_1 = tsnh_n_1 / no_ngan_han_N_1 if no_ngan_han_N_1 != 0 else 0
                 
                 col1, col2 = st.columns(2)
                 with col1:
@@ -174,7 +190,7 @@ if uploaded_file is not None:
                         st.markdown("**Kết quả Phân tích từ Gemini AI:**")
                         st.info(ai_result)
                 else:
-                     st.error("Lỗi: Không tìm thấy Khóa API. Vui lòng cấu hình Khóa 'GEMINI_API_KEY' trong Streamlit Secrets.")
+                        st.error("Lỗi: Không tìm thấy Khóa API. Vui lòng cấu hình Khóa 'GEMINI_API_KEY' trong Streamlit Secrets.")
 
     except ValueError as ve:
         st.error(f"Lỗi cấu trúc dữ liệu: {ve}")
@@ -183,3 +199,45 @@ if uploaded_file is not None:
 
 else:
     st.info("Vui lòng tải lên file Excel để bắt đầu phân tích.")
+
+# --- (MỚI) Chức năng 6: Trò chuyện tương tác với Gemini AI ---
+st.divider()
+st.subheader("6. Trò chuyện với Gemini AI")
+
+# Khởi tạo state cho lịch sử chat. Dùng một key riêng biệt để tránh xung đột.
+if "gemini_chat_history" not in st.session_state:
+    st.session_state.gemini_chat_history = []
+
+# Hiển thị các tin nhắn đã có trong lịch sử
+for message in st.session_state.gemini_chat_history:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# Lấy API key từ secrets
+api_key_chat = st.secrets.get("GEMINI_API_KEY")
+
+if not api_key_chat:
+    st.info("Vui lòng cấu hình `GEMINI_API_KEY` trong mục Secrets để bật tính năng trò chuyện.")
+else:
+    # Khung nhập liệu chat
+    if user_prompt := st.chat_input("Đặt câu hỏi cho Gemini..."):
+        # Thêm tin nhắn của người dùng vào lịch sử và hiển thị ngay
+        st.session_state.gemini_chat_history.append({"role": "user", "content": user_prompt})
+        with st.chat_message("user"):
+            st.markdown(user_prompt)
+
+        # Chuẩn bị lịch sử để gửi cho API.
+        # API của Google yêu cầu role của AI là 'model', không phải 'assistant'.
+        history_for_api = []
+        for msg in st.session_state.gemini_chat_history:
+            role = "model" if msg["role"] == "assistant" else msg["role"]
+            history_for_api.append({"role": role, "parts": [msg["content"]]})
+
+        # Gọi API và hiển thị phản hồi
+        with st.chat_message("assistant"):
+            with st.spinner("Gemini đang suy nghĩ..."):
+                ai_response = get_gemini_chat_response(history_for_api, api_key_chat)
+                st.markdown(ai_response)
+        
+        # Thêm phản hồi của AI vào lịch sử để duy trì cuộc trò chuyện
+        st.session_state.gemini_chat_history.append({"role": "assistant", "content": ai_response})
