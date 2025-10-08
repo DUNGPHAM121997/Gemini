@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
-from google import genai
-from google.genai.errors import APIError
+import google.generativeai as genai
+from google.generativeai.errors import GoogleAPICallError
 
 # --- Cấu hình Trang Streamlit ---
 st.set_page_config(
@@ -51,12 +51,12 @@ def process_financial_data(df):
     
     return df
 
-# --- Hàm gọi API Gemini cho phân tích ban đầu ---
+# --- (SỬA LỖI) Hàm gọi API Gemini cho phân tích ban đầu ---
 def get_ai_analysis(data_for_ai, api_key):
     """Gửi dữ liệu phân tích đến Gemini API và nhận nhận xét."""
     try:
-        client = genai.Client(api_key=api_key)
-        model_name = 'gemini-1.5-flash-latest' 
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel('gemini-1.5-flash-latest')
 
         prompt = f"""
         Bạn là một chuyên gia phân tích tài chính chuyên nghiệp. Dựa trên các chỉ số tài chính sau, hãy đưa ra một nhận xét khách quan, ngắn gọn (khoảng 3-4 đoạn) về tình hình tài chính của doanh nghiệp. Đánh giá tập trung vào tốc độ tăng trưởng, thay đổi cơ cấu tài sản và khả năng thanh toán hiện hành.
@@ -65,34 +65,28 @@ def get_ai_analysis(data_for_ai, api_key):
         {data_for_ai}
         """
 
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt
-        )
+        response = model.generate_content(prompt)
         return response.text
 
-    except APIError as e:
+    except GoogleAPICallError as e:
         return f"Lỗi gọi Gemini API: Vui lòng kiểm tra Khóa API hoặc giới hạn sử dụng. Chi tiết lỗi: {e}"
-    except KeyError:
-        return "Lỗi: Không tìm thấy Khóa API 'GEMINI_API_KEY'. Vui lòng kiểm tra cấu hình Secrets trên Streamlit Cloud."
     except Exception as e:
         return f"Đã xảy ra lỗi không xác định: {e}"
 
-# --- (MỚI) Hàm gọi API Gemini cho Chat ---
+# --- (SỬA LỖI) Hàm gọi API Gemini cho Chat ---
 def get_gemini_chat_response(chat_history, api_key):
     """Gửi lịch sử trò chuyện đến Gemini API và nhận phản hồi."""
     try:
-        client = genai.Client(api_key=api_key)
-        model_name = 'gemini-1.5-flash-latest'
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel('gemini-1.5-flash-latest')
 
-        # Gemini API hỗ trợ nhận toàn bộ lịch sử để có ngữ cảnh cho cuộc trò chuyện
-        response = client.models.generate_content(
-            model=model_name,
-            contents=chat_history  # chat_history là một list các dict
+        # API sẽ nhận toàn bộ lịch sử để có ngữ cảnh cho cuộc trò chuyện
+        response = model.generate_content(
+            contents=chat_history 
         )
         return response.text
 
-    except APIError as e:
+    except GoogleAPICallError as e:
         return f"Lỗi gọi Gemini API: Vui lòng kiểm tra Khóa API hoặc giới hạn sử dụng. Chi tiết lỗi: {e}"
     except Exception as e:
         return f"Đã xảy ra lỗi không xác định: {e}"
@@ -113,6 +107,9 @@ if uploaded_file is not None:
         
         # Xử lý dữ liệu
         df_processed = process_financial_data(df_raw.copy())
+        
+        # Lưu trữ dataframe đã xử lý vào session state để chat bot có thể truy cập
+        st.session_state.df_processed = df_processed
 
         if df_processed is not None:
             
@@ -200,11 +197,11 @@ if uploaded_file is not None:
 else:
     st.info("Vui lòng tải lên file Excel để bắt đầu phân tích.")
 
-# --- (MỚI) Chức năng 6: Trò chuyện tương tác với Gemini AI ---
+# --- Chức năng 6: Trò chuyện tương tác với Gemini AI ---
 st.divider()
 st.subheader("6. Trò chuyện với Gemini AI")
 
-# Khởi tạo state cho lịch sử chat. Dùng một key riêng biệt để tránh xung đột.
+# Khởi tạo state cho lịch sử chat.
 if "gemini_chat_history" not in st.session_state:
     st.session_state.gemini_chat_history = []
 
@@ -229,6 +226,13 @@ else:
         # Chuẩn bị lịch sử để gửi cho API.
         # API của Google yêu cầu role của AI là 'model', không phải 'assistant'.
         history_for_api = []
+        # (Cải tiến) Thêm context về dữ liệu tài chính vào đầu cuộc trò chuyện
+        if "df_processed" in st.session_state:
+            initial_context = f"Dưới đây là dữ liệu từ bảng phân tích tài chính đã được xử lý:\n\n{st.session_state.df_processed.to_markdown(index=False)}\n\nHãy dựa vào dữ liệu này để trả lời các câu hỏi sau một cách ngắn gọn và chính xác."
+            history_for_api.append({"role": "user", "parts": [initial_context]})
+            history_for_api.append({"role": "model", "parts": ["Đã hiểu. Tôi sẽ phân tích dựa trên dữ liệu bạn cung cấp."]})
+
+
         for msg in st.session_state.gemini_chat_history:
             role = "model" if msg["role"] == "assistant" else msg["role"]
             history_for_api.append({"role": role, "parts": [msg["content"]]})
@@ -241,3 +245,4 @@ else:
         
         # Thêm phản hồi của AI vào lịch sử để duy trì cuộc trò chuyện
         st.session_state.gemini_chat_history.append({"role": "assistant", "content": ai_response})
+
